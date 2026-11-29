@@ -1,20 +1,42 @@
+import argparse
+import json
+import platform
+import subprocess
 import time
+from pathlib import Path
 
 import torch
-
-BYTES_TO_DTYPE: dict[int, torch.dtype] = {
-    2: torch.float16,
-    4: torch.float32,
-    # 8: torch.float64, # MPS supports float32 as the largest size
-}
+from pydantic import BaseModel, ConfigDict
 
 PEAK_FLOPS = 2.6e12  # FLOP/s, M1 GPU
 PEAK_BW = 68e9  # bytes/s
 
 # Choose "mps" for Apple Silicon GPU, or "cpu" for CPU + AMX/AVX
-float_bytes = 4  # 32-bit float
 device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
-dtype = BYTES_TO_DTYPE[float_bytes]
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+class RooflineResult(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    dtype: str
+    device: str
+    hardware: str
+    gpu_cores: int | None
+    torch_version: str
+    git_commit: str
+    run_at: str
+    peak_bandwidth_gb_per_s: float
+    ai: dict[int, float]
+    gflops: dict[int, float]
+
+    @property
+    def peak_gflops(self) -> float:
+        return max(self.gflops.values())
+
+    @property
+    def ridge_ai(self) -> float:
+        return self.peak_gflops / self.peak_bandwidth_gb_per_s
 
 
 def sync():
@@ -22,7 +44,34 @@ def sync():
         torch.mps.synchronize()
 
 
-def measure_peak_bandwidth() -> float:
+def _run(*cmd: str) -> str:
+    return subprocess.run(cmd, capture_output=True, text=True, cwd=REPO_ROOT).stdout.strip()
+
+
+def provenance() -> dict:
+    chip = _run("sysctl", "-n", "machdep.cpu.brand_string") or platform.processor()
+    mem = _run("sysctl", "-n", "hw.memsize")
+    try:
+        displays = json.loads(_run("system_profiler", "SPDisplaysDataType", "-json"))["SPDisplaysDataType"]
+        gpu_cores = int(displays[0]["sppci_cores"])
+    except (ValueError, KeyError, IndexError):
+        gpu_cores = None
+    dirty = _run("git", "status", "--porcelain", "--untracked-files=no")
+    return {
+        "device": device.type,
+        "hardware": f"{chip}, {int(mem) // 2**30} GB" if mem.isdigit() else chip,
+        "gpu_cores": gpu_cores,
+        "torch_version": torch.__version__,
+        "git_commit": _run("git", "rev-parse", "--short", "HEAD") + ("-dirty" if dirty else ""),
+        "run_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    }
+
+
+def bytes_per_elem(dtype: torch.dtype) -> int:
+    return torch.empty((), dtype=dtype).element_size()
+
+
+def measure_peak_bandwidth(dtype: torch.dtype) -> float:
     vec_len = 32_000_000  # 100_000
     vA = torch.randn(vec_len, device=device, dtype=dtype)
     vB = torch.randn(vec_len, device=device, dtype=dtype)
@@ -42,8 +91,8 @@ def measure_peak_bandwidth() -> float:
         sync()
         times.append(time.perf_counter() - start_time)
 
-    # Memory accessed: float_bytes*3*vec_len
-    total_bytes = 3 * float_bytes * vec_len
+    # Memory accessed: bytes_per_elem*3*vec_len
+    total_bytes = 3 * bytes_per_elem(dtype) * vec_len
     peak_bandwidth_gb_per_s = total_bytes / min(times) / 1.0e9  # use min time
 
     # Clear large memory allocation
@@ -54,7 +103,7 @@ def measure_peak_bandwidth() -> float:
     return peak_bandwidth_gb_per_s
 
 
-def measure_gflops() -> tuple[dict[int, float], dict[int, float]]:
+def measure_gflops(dtype: torch.dtype) -> tuple[dict[int, float], dict[int, float]]:
 
     sizes = [128, 256, 512, 1024, 2048, 3072, 4096, 6144, 8192]
     result_runtime: dict[int, float] = {}
@@ -84,7 +133,7 @@ def measure_gflops() -> tuple[dict[int, float], dict[int, float]]:
 
         # Roofline: FLOPs = 2*N^3, compulsory bytes read = 3 * b * N^2
         flops_computed = 2.0 * (N**3)
-        bytes_accessed = 3.0 * float_bytes * (N**2)
+        bytes_accessed = 3.0 * bytes_per_elem(dtype) * (N**2)
 
         arithmetic_intensity = flops_computed / bytes_accessed
         gflops = (flops_computed / result_runtime[N]) / 1e9
@@ -99,81 +148,82 @@ def measure_gflops() -> tuple[dict[int, float], dict[int, float]]:
     return (measured_ai, measured_gflops)
 
 
-def plot_roofline(
-    peak_bandwidth_gb_per_s: float,
-    measured_ai: dict[int, float],
-    measured_gflops: dict[int, float],
-    path: str = "roofline.png",
-) -> None:
+def measure_roofline(dtype: torch.dtype) -> RooflineResult:
+    peak_bandwidth_gb_per_s = measure_peak_bandwidth(dtype)
+    measured_ai, measured_gflops = measure_gflops(dtype)
+    return RooflineResult(
+        dtype=str(dtype).removeprefix("torch."),
+        **provenance(),
+        peak_bandwidth_gb_per_s=peak_bandwidth_gb_per_s,
+        ai=measured_ai,
+        gflops=measured_gflops,
+    )
+
+
+def plot_roofline(results: list[RooflineResult], path: str | None = "roofline.png") -> None:
     import matplotlib.pyplot as plt
     import numpy as np
 
-    peak_compute_gflops = max(measured_gflops.values())
-    ridge_point_ai = peak_compute_gflops / peak_bandwidth_gb_per_s
-
-    ai_axis = np.logspace(-1, 3.2, 500)
-    bandwidth_roof = peak_bandwidth_gb_per_s * ai_axis
-    compute_roof = np.full_like(ai_axis, peak_compute_gflops)
-    roofline = np.minimum(bandwidth_roof, compute_roof)
+    colors = ["#1f77b4", "#ff7f0e", "#2ca02c", "#9467bd"]
+    max_ai = max(max(r.ai.values()) for r in results)
+    max_gflops = max(r.peak_gflops for r in results)
+    ai_axis = np.logspace(-1, np.log10(max_ai * 1.5), 500)
 
     plt.figure(figsize=(10, 6), dpi=150)
-    plt.loglog(ai_axis, roofline, color="#1f77b4", linewidth=2.5, label="Empirical roofline")
-    plt.loglog(ai_axis, bandwidth_roof, color="#1f77b4", linestyle="--", alpha=0.35)
-    plt.loglog(ai_axis, compute_roof, color="#1f77b4", linestyle="--", alpha=0.35)
-    plt.scatter(
-        [ridge_point_ai],
-        [peak_compute_gflops],
-        color="#d62728",
-        zorder=5,
-        s=60,
-        label=f"Ridge point ({ridge_point_ai:.1f} FLOPs/B)",
-    )
+    for r, color in zip(results, colors, strict=False):
+        bandwidth_roof = r.peak_bandwidth_gb_per_s * ai_axis
+        compute_roof = np.full_like(ai_axis, r.peak_gflops)
+        plt.loglog(
+            ai_axis,
+            np.minimum(bandwidth_roof, compute_roof),
+            color=color,
+            linewidth=2.5,
+            label=(
+                f"{r.dtype}: {r.peak_bandwidth_gb_per_s:.1f} GB/s, {r.peak_gflops:.0f} GFLOPs/s, "
+                f"ridge {r.ridge_ai:.1f} FLOPs/B"
+            ),
+        )
+        plt.loglog(ai_axis, bandwidth_roof, color=color, linestyle="--", alpha=0.35)
+        plt.loglog(ai_axis, compute_roof, color=color, linestyle="--", alpha=0.35)
+        plt.scatter([r.ridge_ai], [r.peak_gflops], color=color, zorder=5, s=60, marker="D")
 
-    sizes = list(measured_gflops)
-    ai = [measured_ai[N] for N in sizes]
-    gflops = [measured_gflops[N] for N in sizes]
-    plt.scatter(ai, gflops, color="#ff7f0e", edgecolor="black", zorder=6, s=70, label="PyTorch GEMM (N x N)")
-    for N, x, y in zip(sizes, ai, gflops, strict=True):
-        plt.annotate(f"{N}", (x, y), textcoords="offset points", xytext=(0, -8), ha="center", va="top", fontsize=6)
+        sizes = list(r.gflops)
+        ai = [r.ai[N] for N in sizes]
+        gflops = [r.gflops[N] for N in sizes]
+        plt.scatter(ai, gflops, color=color, edgecolor="black", zorder=6, s=70)
+        for N, x, y in zip(sizes, ai, gflops, strict=True):
+            plt.annotate(f"{N}", (x, y), textcoords="offset points", xytext=(0, -8), ha="center", va="top", fontsize=6)
 
-    plt.title(f"Empirical roofline ({device.type.upper()}, {dtype})", fontsize=13, fontweight="bold")
+    plt.title(f"Empirical roofline, PyTorch GEMM (N x N) ({device.type.upper()})", fontsize=13, fontweight="bold")
     plt.xlabel("Arithmetic intensity (FLOPs / byte)", fontsize=11)
     plt.ylabel("Performance (GFLOPs / s)", fontsize=11)
-    plt.ylim(bottom=1, top=peak_compute_gflops * 2.2)
-    plt.xlim(left=0.1, right=1500)
+    plt.ylim(bottom=1, top=max_gflops * 2.2)
+    plt.xlim(left=0.1, right=max_ai * 1.5)
     plt.grid(True, which="both", linestyle=":", alpha=0.6)
-    plt.text(
-        0.25,
-        peak_bandwidth_gb_per_s * 0.35,
-        f"Bandwidth slope\n{peak_bandwidth_gb_per_s:.1f} GB/s",
-        rotation=33,
-        fontsize=9.5,
-        color="#1f77b4",
-        fontweight="bold",
-    )
-    plt.text(
-        ridge_point_ai * 1.4,
-        peak_compute_gflops * 1.12,
-        f"Compute ceiling: {peak_compute_gflops:.1f} GFLOPs/s",
-        fontsize=9.5,
-        color="#1f77b4",
-        fontweight="bold",
-    )
     plt.legend(loc="lower right", frameon=True)
     plt.tight_layout()
-    plt.savefig(path)
+    if path:
+        plt.savefig(path)
     plt.show()
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dtype", nargs="+", default=["float32"], choices=["float32", "float16"])
+    parser.add_argument("--out", type=Path, help="write results as JSON, e.g. benchmarks/results/roofline/m1.json")
+    args = parser.parse_args()
 
-    peak_bandwidth_gb_per_s = measure_peak_bandwidth()
-    measured_ai, measured_gflops = measure_gflops()
+    results = [measure_roofline(getattr(torch, name)) for name in args.dtype]
 
-    peak_compute_gflops = max(measured_gflops.values())
-    ridge_point_ai = peak_compute_gflops / peak_bandwidth_gb_per_s
+    for r in results:
+        print(f"\n{r.dtype}")
+        print(f"Measured bandwidth:                {r.peak_bandwidth_gb_per_s:.2f} GB/s")
+        print(f"Measured compute ceiling (Max):    {r.peak_gflops:.2f} GFLOPs/s")
+        print(f"Roofline ridge point:              {r.ridge_ai:.2f} FLOPs/Byte")
 
-    print(f"\nMeasured compute ceiling (Max):    {peak_compute_gflops:.2f} GFLOPs/s")
-    print(f"Roofline ridge point:                 {ridge_point_ai:.2f} FLOPs/Byte")
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps([r.model_dump() for r in results], indent=2) + "\n")
+        print(f"\nwrote {args.out}")
 
-    plot_roofline(peak_bandwidth_gb_per_s, measured_ai, measured_gflops)
+    plot_roofline(results)
