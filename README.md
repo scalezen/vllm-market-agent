@@ -44,6 +44,7 @@ python -m pytest tests -m "not slow"
 | `python/bench_harness/` (`benchmark_impl.py`, `run_benchmarks.py`, `managed_server.py`, `schemas/`) | Benchmark harness |
 | `benchmarks/configs/`, `benchmarks/results/` | One YAML config per experiment, and corresponding results |
 | `benchmarks/notebooks/` | Analysis of the committed results: fits, tables and plots |
+| `python/roofline_model/`, `benchmarks/results/roofline/` | Roofline measurement on the mac silicon for PyTorch GEMM. Analysis: [`roofline_m1_gemm.ipynb`](benchmarks/notebooks/roofline_m1_gemm.ipynb) |
 | `tests/` | Unit tests for the harness (config validation, prompt building), the similarity kernel and the agent's tools. Agent tests that need a live server are marked `slow` |
 | `python/market_agent/` | Sentiment agent: scaffolding that generates the workload |
 | `cpp/numerical_primitives/`, `python/numerical_primitives/` | Top-k cosine-similarity search in C++ (pybind11), with a numpy fallback. It is used by the agent's `get_stock_news_top_k` tool and is not part of the benchmarks |
