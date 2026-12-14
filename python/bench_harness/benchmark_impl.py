@@ -176,7 +176,7 @@ async def run_sweep_point(
     start_s is when the request was sent, from the start of the point, so the point's
     wall time is max(start_s + e2e_s). e2e_s and ttft_s run from start_s.
     """
-    bust = not cfg.server.prefix_cache
+    bust = cfg.prompt.bust_prefix_cache
     in_flight = asyncio.Semaphore(concurrency)
     t_point = time.perf_counter()
 

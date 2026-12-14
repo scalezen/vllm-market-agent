@@ -30,6 +30,8 @@ class ServerConfig(_Section):
             raise ValueError("max_num_seqs needs continuous_batching")
         if self.kv_cache_quantization_bits is not None and not self.kv_cache_quantization:
             raise ValueError("kv_cache_quantization_bits needs kv_cache_quantization")
+        if self.prefix_cache and not self.continuous_batching:
+            raise ValueError("prefix_cache needs continuous_batching")
         return self
 
 
@@ -41,6 +43,7 @@ class PromptConfig(_Section):
     system: str
     user: str
     report: str
+    bust_prefix_cache: bool = True
 
 
 class RequestConfig(_Section):
