@@ -59,7 +59,7 @@ def _run_with(model: str, tool_parser: str, reasoning_parser: str | None, loop, 
         ready_timeout_s=READY_TIMEOUT_S,
         continuous_batching=False,
         max_num_seqs=None,
-        prefix_cache=True,
+        prefix_cache=False,
         kv_cache_quantization=False,
         kv_cache_quantization_bits=None,
     )
