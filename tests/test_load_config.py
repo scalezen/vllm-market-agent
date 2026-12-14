@@ -63,6 +63,7 @@ def test_valid_config_loads_and_is_normalised(tmp_path):
     assert cfg.request.max_tokens == [2]  # int -> list, the run loop sweeps it
     assert cfg.server.stream_interval is None  # optional, filled in
     assert cfg.run.requests is None
+    assert cfg.prompt.bust_prefix_cache is True
 
 
 @pytest.mark.parametrize("path", sorted(CONFIGS_DIR.rglob("*.yaml")), ids=lambda p: str(p.relative_to(CONFIGS_DIR)))
@@ -100,6 +101,10 @@ BAD = {
         {"server.continuous_batching": False},
         "server: Value error, max_num_seqs needs continuous_batching",
     ),
+    "prefix cache without batching": (
+        {"server.continuous_batching": False, "server.max_num_seqs": None, "server.prefix_cache": True},
+        "server: Value error, prefix_cache needs continuous_batching",
+    ),
     "kv bits not 4 or 8": (
         {"server.kv_cache_quantization": True, "server.kv_cache_quantization_bits": 6},
         "server.kv_cache_quantization_bits: Input should be 4 or 8",
@@ -109,6 +114,10 @@ BAD = {
         "server: Value error, kv_cache_quantization_bits needs kv_cache_quantization",
     ),
     "zero stream_interval": ({"server.stream_interval": 0}, "server.stream_interval: Input should be greater than 0"),
+    "string for bool": (
+        {"prompt.bust_prefix_cache": "no"},
+        "prompt.bust_prefix_cache: Input should be a valid boolean",
+    ),
     "requests below concurrency": ({"run.requests": 2}, "run: Value error, requests must be >= every concurrency"),
 }
 
