@@ -13,7 +13,7 @@ server:
   ready_timeout_s: 300
   continuous_batching: true
   max_num_seqs: 8
-  prefix_cache: false           # adds --disable-prefix-cache and the per-request cache-busting id
+  prefix_cache: false           # adds --disable-prefix-cache; id set by prompt.bust_prefix_cache
   kv_cache_quantization: false
   kv_cache_quantization_bits: null
   stream_interval: 8            # tokens per streamed chunk; null = vllm-mlx default (1)

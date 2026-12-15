@@ -12,7 +12,7 @@ server:
   ready_timeout_s: 300
   continuous_batching: false
   max_num_seqs: null            # needs continuous_batching
-  prefix_cache: false           # true also drops the per-request cache-busting id
+  prefix_cache: false           # true needs continuous_batching; id set by prompt.bust_prefix_cache
   kv_cache_quantization: false  # only takes effect with continuous_batching + prefix_cache
   kv_cache_quantization_bits: null
 
