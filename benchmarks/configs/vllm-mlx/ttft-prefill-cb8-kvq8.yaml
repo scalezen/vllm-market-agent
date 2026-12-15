@@ -21,6 +21,7 @@ prompt:
   system: "You are a quantitative financial assistant. For the requested ticker, call get_stock_news then your response."
   user: "Based only on the headlines above, will the price target for {ticker} go up?"
   report: "Using only the tool results above, answer as JSON: a confidence between 0 and 1, and a summary that directly answers what was asked."
+  bust_prefix_cache: false
 
 request:
   prefill_only: true
