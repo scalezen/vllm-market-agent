@@ -1,0 +1,36 @@
+# Prefix cache, arm A. TTFT vs prompt length, Qwen3-4B, continuous batching
+# (vllm-mlx only builds a prefix cache with continuous batching).
+# Cache off, every request busted: cold prefill on this engine.
+# Quote strings: YAML reads unquoted ON/NO/YES/OFF as booleans.
+
+server:
+  model: "mlx-community/Qwen3-4B-4bit"
+  tool_call_parser: "qwen"
+  reasoning_parser: "qwen3"
+  serve_script: "benchmarks/serve.sh"
+  ready_timeout_s: 300
+  continuous_batching: true
+  max_num_seqs: null
+  prefix_cache: false
+  kv_cache_quantization: false
+  kv_cache_quantization_bits: null
+
+prompt:
+  ticker: "WMT"
+  signal_file: "data/raw/WMT_news.parquet"
+  noise_file: "data/raw/no_WMT_news.parquet"
+  noise_levels: [50, 100]
+  system: "You are a quantitative financial assistant. For the requested ticker, call get_stock_news then your response."
+  user: "Based only on the headlines, will the price target for {ticker} go up?"
+  report: "Using only the tool results, answer as JSON: a confidence between 0 and 1, and a summary that directly answers what was asked."
+  bust_prefix_cache: true
+
+request:
+  prefill_only: true
+  max_tokens: 2
+  enable_thinking: true
+
+run:
+  concurrencies: [1]
+  reps: 3
+  results_dir: "benchmarks/results"
