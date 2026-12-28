@@ -1,4 +1,4 @@
-"""Starts a vLLM-MLX server for one benchmark run and stops it afterwards."""
+"""Starts a vllm-mlx or vllm-metal server for one benchmark run and stops it afterwards."""
 
 import os
 import subprocess
@@ -28,19 +28,10 @@ class ManagedServer:
         # vllm-mlx lives next to whatever Python runs this script; put that directory
         # first so the serve script finds it even without an activated environment.
         env_bin = str(Path(sys.executable).parent)
-        bits = server.kv_cache_quantization_bits
         self.env = {
             **os.environ,
             "PATH": f"{env_bin}:{os.environ.get('PATH', '')}",
-            "MODEL": server.model,
-            "PARSER": server.tool_call_parser,
-            "REASONING_PARSER": server.reasoning_parser or "",
-            "CONTINUOUS_BATCHING": "true" if server.continuous_batching else "false",
-            "MAX_NUM_SEQS": str(server.max_num_seqs or ""),
-            "KV_CACHE_QUANTIZATION": "true" if server.kv_cache_quantization else "false",
-            "KV_CACHE_QUANTIZATION_BITS": str(bits or ""),
-            "PREFIX_CACHE": "true" if server.prefix_cache else "false",
-            "STREAM_INTERVAL": str(server.stream_interval or ""),
+            **server.serve_env(),
         }
         self.script = script
         self.timeout_s = server.ready_timeout_s
