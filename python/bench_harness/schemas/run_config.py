@@ -1,8 +1,18 @@
 """A benchmark run config: the four sections of a YAML file in benchmarks/configs/."""
 
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, PositiveInt, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Discriminator,
+    Field,
+    NonNegativeInt,
+    PositiveInt,
+    Tag,
+    field_validator,
+    model_validator,
+)
 
 
 class _Section(BaseModel):
@@ -10,12 +20,23 @@ class _Section(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
 
 
-class ServerConfig(_Section):
+class _ServerCommon(_Section):
     model: str
     tool_call_parser: str
     reasoning_parser: str | None
     serve_script: str
     ready_timeout_s: PositiveInt
+
+    def _common_env(self) -> dict[str, str]:
+        return {
+            "MODEL": self.model,
+            "PARSER": self.tool_call_parser,
+            "REASONING_PARSER": self.reasoning_parser or "",
+        }
+
+
+class VllmMlxServer(_ServerCommon):
+    stack: Literal["vllm-mlx"] = "vllm-mlx"
     continuous_batching: bool
     max_num_seqs: int | None
     prefix_cache: bool
@@ -33,6 +54,53 @@ class ServerConfig(_Section):
         if self.prefix_cache and not self.continuous_batching:
             raise ValueError("prefix_cache needs continuous_batching")
         return self
+
+    def serve_env(self) -> dict[str, str]:
+        return {
+            **self._common_env(),
+            "CONTINUOUS_BATCHING": "true" if self.continuous_batching else "false",
+            "MAX_NUM_SEQS": str(self.max_num_seqs or ""),
+            "KV_CACHE_QUANTIZATION": "true" if self.kv_cache_quantization else "false",
+            "KV_CACHE_QUANTIZATION_BITS": str(self.kv_cache_quantization_bits or ""),
+            "PREFIX_CACHE": "true" if self.prefix_cache else "false",
+            "STREAM_INTERVAL": str(self.stream_interval or ""),
+        }
+
+    def chat_extra_body(self, enable_thinking: bool) -> dict[str, object]:
+        return {"enable_thinking": enable_thinking}
+
+
+class VllmMetalServer(_ServerCommon):
+    stack: Literal["vllm-metal"]
+    max_num_seqs: PositiveInt | None
+    max_model_len: PositiveInt | None
+    prefix_cache: bool
+
+    def serve_env(self) -> dict[str, str]:
+        return {
+            **self._common_env(),
+            "MAX_NUM_SEQS": str(self.max_num_seqs or ""),
+            "MAX_MODEL_LEN": str(self.max_model_len or ""),
+            "PREFIX_CACHE": "true" if self.prefix_cache else "false",
+        }
+
+    def chat_extra_body(self, enable_thinking: bool) -> dict[str, object]:
+        return {"chat_template_kwargs": {"enable_thinking": enable_thinking}}
+
+
+STACKS = ("vllm-mlx", "vllm-metal")
+
+
+def _stack(value: object) -> str:
+    if isinstance(value, dict):
+        return value.get("stack", "vllm-mlx")
+    return getattr(value, "stack", "vllm-mlx")
+
+
+ServerConfig = Annotated[
+    Annotated[VllmMlxServer, Tag("vllm-mlx")] | Annotated[VllmMetalServer, Tag("vllm-metal")],
+    Discriminator(_stack),
+]
 
 
 class PromptConfig(_Section):

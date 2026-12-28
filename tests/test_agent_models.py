@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from bench_harness.managed_server import ManagedServer, _server_reachable
-from bench_harness.schemas.run_config import ServerConfig
+from bench_harness.schemas.run_config import VllmMlxServer
 from market_agent import agent
 from market_agent.store import save_run
 from market_agent.tasks import TASKS
@@ -51,7 +51,7 @@ def loop():
 
 
 def _run_with(model: str, tool_parser: str, reasoning_parser: str | None, loop, monkeypatch, tmp_path) -> None:
-    server = ServerConfig(
+    server = VllmMlxServer(
         model=model,
         tool_call_parser=tool_parser,
         reasoning_parser=reasoning_parser,

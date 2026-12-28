@@ -27,7 +27,7 @@ from pydantic_core import ErrorDetails
 
 from bench_harness.managed_server import ManagedServer
 from bench_harness.schemas.request_result import RequestResult
-from bench_harness.schemas.run_config import BenchmarkConfig, PromptConfig, RequestConfig
+from bench_harness.schemas.run_config import STACKS, BenchmarkConfig, PromptConfig, RequestConfig
 from market_agent.config import aclient
 
 # Config paths are relative to the repo root.
@@ -44,7 +44,10 @@ def load_config(path: Path) -> BenchmarkConfig:
 
 
 def _describe(error: ErrorDetails) -> str:
-    where = ".".join(str(part) for part in error["loc"]) or "config"
+    loc = error["loc"]
+    if loc[:1] == ("server",) and len(loc) > 1 and loc[1] in STACKS:
+        loc = loc[:1] + loc[2:]
+    where = ".".join(str(part) for part in loc) or "config"
     # YAML 1.1 reads unquoted NO, ON, YES, OFF as booleans.
     hint = " (quote it)" if error["type"] == "string_type" and isinstance(error["input"], bool) else ""
     return f"  {where}: {error['msg']}{hint}"
@@ -97,7 +100,11 @@ def build_messages(
 
 
 async def timed_stream_request(
-    model: str, messages: list[ChatCompletionMessageParam], request: RequestConfig, max_tokens: int | None
+    model: str,
+    messages: list[ChatCompletionMessageParam],
+    request: RequestConfig,
+    max_tokens: int | None,
+    extra_body: dict[str, object],
 ) -> RequestResult:
     """Stream one completion to the end, timestamping the first token on the way.
 
@@ -121,9 +128,9 @@ async def timed_stream_request(
             messages=messages,
             stream=True,
             stream_options={"include_usage": True},
-            # vllm-mlx extension; explicit because templates differ (Qwen3 thinks unless
-            # told not to, Gemma 4 only when asked) and the server default is an env var.
-            extra_body={"enable_thinking": request.enable_thinking},
+            # enable_thinking, explicit because templates differ (Qwen3 thinks unless
+            # told not to, Gemma 4 only when asked); its key depends on the stack.
+            extra_body=extra_body,
             max_tokens=max_tokens or omit,  # null: field not sent, no limit
         )
         async for chunk in stream:
@@ -166,7 +173,12 @@ async def timed_stream_request(
 
 
 async def run_sweep_point(
-    cfg: BenchmarkConfig, max_tokens: int | None, signal: list[str], noise: list[str], concurrency: int
+    cfg: BenchmarkConfig,
+    max_tokens: int | None,
+    signal: list[str],
+    noise: list[str],
+    concurrency: int,
+    extra_body: dict[str, object],
 ) -> list[dict]:
     """Run one sweep point which is one combination of noise level (prompt length),
     max_tokens and concurrency, for one rep. Sends run.requests requests with
@@ -184,7 +196,7 @@ async def run_sweep_point(
         async with in_flight:
             start = time.perf_counter() - t_point
             messages = build_messages(cfg.prompt, signal, noise, bust)
-            return start, await timed_stream_request(cfg.server.model, messages, cfg.request, max_tokens)
+            return start, await timed_stream_request(cfg.server.model, messages, cfg.request, max_tokens, extra_body)
 
     results = await asyncio.gather(*(one() for _ in range(cfg.run.requests or concurrency)))
     return [
@@ -214,12 +226,14 @@ async def run_sweep(cfg: BenchmarkConfig, stamp: dict) -> list[dict]:
     prompt = cfg.prompt
     signal_headlines = _titles(REPO_ROOT / prompt.signal_file)
     noise_headlines = _titles(REPO_ROOT / prompt.noise_file, max(prompt.noise_levels))
+    extra_body = cfg.server.chat_extra_body(cfg.request.enable_thinking)
     # Discarded: first-request overheads (weights paged in, kernels compiled).
     warmup = await timed_stream_request(
         cfg.server.model,
         build_messages(prompt, signal_headlines, noise_headlines[: min(prompt.noise_levels)], True),
         cfg.request,
         cfg.request.max_tokens[0],
+        extra_body,
     )
     print(f"warm-up: ok={warmup.ok} e2e={warmup.e2e_s:.2f}s {warmup.error}")
     rows = []
@@ -228,7 +242,7 @@ async def run_sweep(cfg: BenchmarkConfig, stamp: dict) -> list[dict]:
             for concurrency in cfg.run.concurrencies:
                 for rep in range(cfg.run.reps):
                     for row in await run_sweep_point(
-                        cfg, max_tokens, signal_headlines, noise_headlines[:n_noise], concurrency
+                        cfg, max_tokens, signal_headlines, noise_headlines[:n_noise], concurrency, extra_body
                     ):
                         row = {**stamp, "rep": rep, **row}
                         print(row)
