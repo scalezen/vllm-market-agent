@@ -8,9 +8,6 @@ from pathlib import Path
 import torch
 from pydantic import BaseModel, ConfigDict
 
-PEAK_FLOPS = 2.6e12  # FLOP/s, M1 GPU
-PEAK_BW = 68e9  # bytes/s
-
 # Choose "mps" for Apple Silicon GPU, or "cpu" for CPU + AMX/AVX
 device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
 REPO_ROOT = Path(__file__).resolve().parents[2]
