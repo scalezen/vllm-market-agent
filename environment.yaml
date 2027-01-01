@@ -25,4 +25,4 @@ dependencies:
   - matplotlib
   - ipykernel   # the kernel VS Code's Jupyter extension runs notebooks in
   - pip:
-      - -e .[serve,data,dev,notebooks]
+      - -e .[serve,data,dev,notebooks,roofline,router]

@@ -23,6 +23,8 @@ serve = ["vllm-mlx"]  # Apple Silicon only; the server benchmarks/serve.sh launc
 data = ["huggingface_hub", "pyarrow"]
 dev = ["pytest", "ruff>=0.6", "black>=24.0", "mypy>=1.10", "pybind11", "pyarrow"]
 notebooks = ["ipykernel", "matplotlib"]
+roofline = ["torch", "matplotlib"]
+router = ["torch", "torchvision", "transformers>=5.17", "safetensors", "pillow"]
 
 [tool.setuptools.packages.find]
 where = ["python"]
